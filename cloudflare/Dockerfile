@@ -7,7 +7,7 @@ USER root
 # The Postgres major version is part of the data format: never change
 # postgresql18 without a dump and restore (see README).
 RUN apk add --no-cache bash postgresql18 postgresql18-contrib pgbackrest libeatmydata redis su-exec && \
-    mkdir -p /data /run/postgresql && chown postgres:postgres /run/postgresql
+    mkdir -p /data
 
 COPY --chmod=755 container/ /twentyflare/
 

@@ -19,14 +19,17 @@ export STORAGE_S3_ACCESS_KEY_ID="$AWS_ACCESS_KEY_ID" STORAGE_S3_SECRET_ACCESS_KE
 pg='' redis='' server='' worker=''
 stopping=0
 trap 'stopping=1' TERM INT
+# Log lines written just before the container exits are lost, and those hold the error.
+trap '[ $? = 0 ] || sleep 2' EXIT
 T0=$SECONDS
 step() { log "[$((SECONDS - T0))s] $*"; }
 die() { log "FATAL: $*"; exit 1; }
 bail_if_stopping() { [ "$stopping" = 0 ] || { log "stopped during startup"; exit 1; }; }
 node_app() { (cd "$APP" && exec su-exec node "$@"); }
 
-mkdir -p "$PGDATA" /data/redis /tmp/pgbackrest
-chown postgres:postgres "$PGDATA" /tmp/pgbackrest
+# Cloudflare mounts an empty /run, so the socket directory cannot come from the image.
+mkdir -p "$PGDATA" /data/redis /tmp/pgbackrest /run/postgresql
+chown postgres:postgres "$PGDATA" /tmp/pgbackrest /run/postgresql
 chown redis:redis /data/redis
 chmod 700 "$PGDATA"
 

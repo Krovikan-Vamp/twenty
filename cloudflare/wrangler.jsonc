@@ -7,6 +7,9 @@
 	"observability": { "enabled": true },
 
 	"routes": [{ "pattern": "20.zaxx.dev", "custom_domain": true }],
+	// Access guards only the hostname above, so no other address may reach the Worker.
+	"workers_dev": false,
+	"preview_urls": false,
 
 	// Once a day: wake the container so overdue housekeeping jobs run, and back up.
 	"triggers": { "crons": ["37 9 * * *"] },

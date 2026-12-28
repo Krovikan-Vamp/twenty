@@ -48,9 +48,20 @@ npx wrangler deploy --var R2_ENDPOINT:https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudfla
 
 **Keep a copy of `ENCRYPTION_KEY` in a password manager.** Data encrypted with it cannot be read without it, even from a backup.
 
-**Sign up immediately.** The first person to sign up creates the workspace and becomes server admin. After that, new people need an invitation. To avoid the race, put a Cloudflare Access application on `20.zaxx.dev` before the first deploy. Access also keeps scanners from waking the container, but blocks API clients and webhooks unless you add bypass rules.
+**Sign up immediately.** The first person to sign up creates the workspace and becomes server admin. After that, new people need an invitation. To avoid the race, set up Cloudflare Access (below) before the first deploy.
 
-The first start creates the database and takes a few minutes. Later cold starts are much shorter.
+The first start creates the database and takes about 100 seconds. Later cold starts take about 30: 7 to restore the database, the rest is Twenty's server starting.
+
+### Cloudflare Access
+
+Access guards the hostname, so `workers_dev` and `preview_urls` must stay off in `wrangler.jsonc`. It has two applications:
+
+| Path | Who gets in |
+| --- | --- |
+| `20.zaxx.dev` | One email address, signing in with a passkey (the only login method allowed) |
+| `20.zaxx.dev/__ops` | A service token, for the commands under Operations. It expires after a year. |
+
+To enroll or replace the passkey, open the site, choose **Sign in with a passkey**, then **Don't have a passkey? Set one up**. Access emails a code once. API clients and webhooks are blocked unless you add an application for their path.
 
 ### Email (optional)
 
@@ -67,11 +78,16 @@ Change the image tag in `Dockerfile`, run `./smoke/cycle.sh`, back up (below), d
 ## Operations
 
 ```sh
-T="Authorization: Bearer <OPS_TOKEN>"
-curl -H "$T" https://20.zaxx.dev/__ops/status            # running? open tabs? last start time?
-curl -H "$T" -X POST https://20.zaxx.dev/__ops/backup    # back up now
-curl -H "$T" -X POST https://20.zaxx.dev/__ops/sleep     # save to R2 and stop
+# ops.curl, readable only by you, holds three lines:
+#   header = "Authorization: Bearer <OPS_TOKEN>"
+#   header = "CF-Access-Client-Id: <service token id>"
+#   header = "CF-Access-Client-Secret: <service token secret>"
+curl -K ops.curl https://20.zaxx.dev/__ops/status            # running? open tabs? last start time?
+curl -K ops.curl -X POST https://20.zaxx.dev/__ops/backup    # back up now
+curl -K ops.curl -X POST https://20.zaxx.dev/__ops/sleep     # save to R2 and stop
 ```
+
+After a deploy, wait until `status` shows the new version before starting the container; for up to a minute it can still start the old image.
 
 ## Restore
 

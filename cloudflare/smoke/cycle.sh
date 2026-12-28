@@ -45,7 +45,7 @@ setup() {
 start() {
   local name=$1 bucket=$2; shift 2
   docker rm -fv "$P-$name" >/dev/null 2>&1 || true
-  docker run -d --name "$P-$name" --network "$NET" --cpus 2 --memory 6g -v "$TMP:/tls:ro" \
+  docker run -d --name "$P-$name" --network "$NET" --cpus 2 --memory 6g --tmpfs /run -v "$TMP:/tls:ro" \
     -e R2_BUCKET="$bucket" -e R2_ENDPOINT="https://$S3" \
     -e AWS_ACCESS_KEY_ID=$KEY -e AWS_SECRET_ACCESS_KEY=$SECRET \
     -e NODE_EXTRA_CA_CERTS=/tls/cert.pem -e CURL_CA_BUNDLE=/tls/cert.pem -e PGBACKREST_REPO1_STORAGE_CA_FILE=/tls/cert.pem \
