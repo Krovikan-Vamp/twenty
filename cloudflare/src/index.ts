@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { classify, Streams } from "./background";
 import { devContainer } from "./dev-container";
+import { answerPublic, DISCOVERY_PATHS, discoveryResponse, isDiscovery, isPublic } from "./public-paths";
 import { wakingPage } from "./waking-page";
 
 const PORT = 3000;
@@ -77,6 +78,11 @@ export class Crm extends DurableObject<Env> {
 			return Response.json({ ready: this.awake, error: !this.awake && this.recentlyFailed() });
 		}
 
+		if (isDiscovery(url.pathname)) {
+			const saved = this.ctx.storage.kv.get<string>(`discovery:${url.pathname}`);
+			if (saved) return discoveryResponse(saved);
+		}
+
 		const background = await classify(request, url);
 		if (background) {
 			if (!this.awake) {
@@ -100,13 +106,16 @@ export class Crm extends DurableObject<Env> {
 			if (!up) return unavailable();
 		}
 
-		await this.touch();
+		// Rejected calls to a public path must not keep the container awake.
+		const open = isPublic(url.pathname);
+		if (!open) await this.touch();
 		this.inFlight++;
 		try {
-			return await this.forward(request, url);
+			const response = await this.forward(request, url);
+			if (!open || response.ok) await this.touch();
+			return response;
 		} finally {
 			this.inFlight--;
-			await this.touch();
 		}
 	}
 
@@ -116,6 +125,19 @@ export class Crm extends DurableObject<Env> {
 		const target = new URL(url.pathname + url.search, this.env.SERVER_URL);
 		target.protocol = "http:";
 		return this.container.getTcpPort(PORT).fetch(new Request(target, request), { redirect: "manual" });
+	}
+
+	// Save the OAuth discovery documents, so they can be served while asleep. They
+	// change only with the Twenty version, hence once per start.
+	private async saveDiscovery(): Promise<void> {
+		const { host, protocol } = new URL(this.env.SERVER_URL);
+		for (const path of DISCOVERY_PATHS) {
+			const response = await this.container.getTcpPort(PORT).fetch(`http://${host}${path}`, {
+				headers: { "X-Forwarded-Host": host, "X-Forwarded-Proto": protocol.slice(0, -1) },
+			});
+			if (!response.ok) throw new Error(`${path} answered ${response.status}`);
+			this.ctx.storage.kv.put(`discovery:${path}`, await response.text());
+		}
 	}
 
 	// Called by the daily Cron Trigger: run overdue jobs and write a backup.
@@ -221,6 +243,7 @@ export class Crm extends DurableObject<Env> {
 				this.ready = true;
 				if (fresh) this.ctx.storage.kv.put("lastStartMs", Date.now() - began);
 				await this.touch();
+				this.ctx.waitUntil(this.saveDiscovery().catch((error) => console.error("discovery not saved", error)));
 				this.streams.end(); // open tabs move from their parked stream to the real one
 				return;
 			}
@@ -345,6 +368,9 @@ export default {
 	async fetch(request, env): Promise<Response> {
 		const url = new URL(request.url);
 		if (url.pathname.startsWith("/__ops/")) return ops(request, env, url.pathname.slice("/__ops/".length));
+
+		const answer = answerPublic(request, url);
+		if (answer) return answer;
 
 		const forwarded = new Request(request);
 		// Twenty trusts these; never let a client set them.

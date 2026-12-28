@@ -50,18 +50,33 @@ npx wrangler deploy --var R2_ENDPOINT:https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudfla
 
 **Sign up immediately.** The first person to sign up creates the workspace and becomes server admin. After that, new people need an invitation. To avoid the race, set up Cloudflare Access (below) before the first deploy.
 
-The first start creates the database and takes about 100 seconds. Later cold starts take about 30: 7 to restore the database, the rest is Twenty's server starting.
+The first start creates the database and takes about 100 seconds. Later cold starts take 30 to 50: up to 15 to restore the database, the rest is Twenty's server starting. The first start after a deploy also downloads the image, about 30 more.
 
 ### Cloudflare Access
 
-Access guards the hostname, so `workers_dev` and `preview_urls` must stay off in `wrangler.jsonc`. It has two applications:
+Access guards the hostname, so `workers_dev` and `preview_urls` must stay off in `wrangler.jsonc`. It has two applications. The first has six public path overrides, for MCP:
 
 | Path | Who gets in |
 | --- | --- |
 | `20.zaxx.dev` | One email address, signing in with a passkey (the only login method allowed) |
+| `/mcp`, `/oauth/register`, `/oauth/token`, `/.well-known/oauth-authorization-server`, `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/mcp` | Anyone. Twenty checks the token itself. |
 | `20.zaxx.dev/__ops` | A service token, for the commands under Operations. It expires after a year. |
 
-To enroll or replace the passkey, open the site, choose **Sign in with a passkey**, then **Don't have a passkey? Set one up**. Access emails a code once. API clients and webhooks are blocked unless you add an application for their path.
+To enroll or replace the passkey, open the site, choose **Sign in with a passkey**, then **Don't have a passkey? Set one up**. Access emails a code once. Other API clients and webhooks are blocked unless you open their path too.
+
+### MCP
+
+Twenty has its own MCP server with OAuth at `https://20.zaxx.dev/mcp`. To connect Claude Code:
+
+```sh
+claude mcp add --transport http --scope user twenty https://20.zaxx.dev/mcp
+```
+
+Then run `/mcp` and sign in. For Claude on the web or desktop, add the same address as a custom connector.
+
+- `/oauth/authorize`, where a connection is approved, is not public. So nobody gets a token without the passkey and a Twenty login. A connected client has the same permissions as the user who approved it.
+- `src/public-paths.ts` must list exactly the paths that Access leaves open. It answers calls without a token, and serves the discovery documents from a saved copy, so strangers do not wake the container. A call to `/oauth/register` or `/oauth/token`, or one with a made-up token, still can.
+- The first call after a sleep waits for the cold start. If a client gives up, try again.
 
 ### Email (optional)
 
@@ -87,7 +102,7 @@ curl -K ops.curl -X POST https://20.zaxx.dev/__ops/backup    # back up now
 curl -K ops.curl -X POST https://20.zaxx.dev/__ops/sleep     # save to R2 and stop
 ```
 
-After a deploy, wait until `status` shows the new version before starting the container; for up to a minute it can still start the old image.
+After a deploy, wait until `status` shows the new version before starting the container; for up to 5 minutes a busy Durable Object keeps its old code and starts the old image.
 
 ## Restore
 
