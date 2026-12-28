@@ -1,0 +1,39 @@
+{
+	"$schema": "./node_modules/wrangler/config-schema.json",
+	"name": "twentyflare",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-11-17",
+	"upload_source_maps": true,
+	"observability": { "enabled": true },
+
+	"routes": [{ "pattern": "20.zaxx.dev", "custom_domain": true }],
+
+	// Once a day: wake the container so overdue housekeeping jobs run, and back up.
+	"triggers": { "crons": ["37 9 * * *"] },
+
+	"containers": [
+		{
+			"class_name": "Crm",
+			// The Durable Object alone starts and stops the container, so a deploy never
+			// replaces one that is running. Its size is set in src/index.ts.
+			"scheduling_policy": "durable_object",
+			"images": { "twenty": { "dockerfile": "./Dockerfile" } }
+		}
+	],
+	"durable_objects": {
+		"bindings": [{ "name": "CRM", "class_name": "Crm" }]
+	},
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Crm"] }],
+
+	"version_metadata": { "binding": "CF_VERSION" },
+
+	"vars": {
+		"SERVER_URL": "https://20.zaxx.dev",
+		"R2_BUCKET": "twentyflare-data",
+		// https://<account id>.r2.cloudflarestorage.com — set at deploy, see README.
+		"R2_ENDPOINT": "",
+		"IDLE_SECONDS": "600"
+	}
+	// Secrets (wrangler secret put): R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY,
+	// APP_SECRET, ENCRYPTION_KEY, OPS_TOKEN. Optional: EMAIL_* (see README).
+}

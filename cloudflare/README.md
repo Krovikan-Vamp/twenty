@@ -1,0 +1,100 @@
+# Twentyflare
+
+The official [Twenty](https://github.com/twentyhq/twenty) image, unmodified, running on Cloudflare and only while someone is using it.
+
+Everything specific to this setup lives in `cloudflare/`. No upstream file is edited.
+
+## How it works
+
+| Piece | Job |
+| --- | --- |
+| Worker (`src/index.ts`) | Front door. Sets the client IP headers and hands every request to one Durable Object. |
+| Durable Object `Crm` | Owns the single container. Starts it on demand and stops it after 10 minutes without a real request. |
+| Waking page (`src/waking-page.ts`) | What a browser sees during a cold start. Only its script wakes the container, so crawlers do not. |
+| Open tabs (`src/background.ts`) | Twenty tabs send heartbeats and hold an event stream. The Durable Object answers these itself while the container sleeps, so a forgotten tab costs nothing. |
+| Container | Twenty's server and worker, Postgres 18 and Redis in one place. |
+| R2 bucket | All durable data: `pgbackrest/` (database), `state/` (job queue), `backups/` (daily `pg_dump`), and Twenty's uploaded files. |
+| Cron Trigger | Once a day: wakes the container so overdue jobs run, and writes a backup. |
+
+The container's disk is empty on every start. `container/entrypoint.sh` restores Postgres from R2 with pgBackRest, then starts Twenty.
+
+**What a crash can lose.** A normal stop loses nothing. While running, Postgres sends its change log to R2 at least every 30 seconds, so a hard crash loses roughly the last 30 to 60 seconds, plus queued background jobs.
+
+**What does not run while it sleeps.** Scheduled workflows and email or calendar sync. Overdue jobs run at the next wake.
+
+## First deploy
+
+Prerequisites: Workers Paid plan, `zaxx.dev` on the account, Docker running, `wrangler login`.
+
+```sh
+cd cloudflare
+npm ci
+export CLOUDFLARE_ACCOUNT_ID=<account id>    # the login can see several accounts
+
+# 1. Bucket, and an R2 API token (Object Read & Write) scoped to this bucket only
+npx wrangler r2 bucket create twentyflare-data
+npx wrangler r2 bucket lifecycle add twentyflare-data dumps backups/ --expire-days 30
+
+# 2. Secrets
+npx wrangler secret put R2_ACCESS_KEY_ID
+npx wrangler secret put R2_SECRET_ACCESS_KEY
+npx wrangler secret put APP_SECRET         # openssl rand -base64 32
+npx wrangler secret put ENCRYPTION_KEY     # openssl rand -base64 32
+npx wrangler secret put OPS_TOKEN          # openssl rand -hex 32
+
+# 3. Deploy
+npx wrangler deploy --var R2_ENDPOINT:https://$CLOUDFLARE_ACCOUNT_ID.r2.cloudflarestorage.com
+```
+
+**Keep a copy of `ENCRYPTION_KEY` in a password manager.** Data encrypted with it cannot be read without it, even from a backup.
+
+**Sign up immediately.** The first person to sign up creates the workspace and becomes server admin. After that, new people need an invitation. To avoid the race, put a Cloudflare Access application on `20.zaxx.dev` before the first deploy. Access also keeps scanners from waking the container, but blocks API clients and webhooks unless you add bypass rules.
+
+The first start creates the database and takes a few minutes. Later cold starts are much shorter.
+
+### Email (optional)
+
+Any variable or secret named `EMAIL_*` is passed to Twenty. For Resend: `EMAIL_DRIVER=SMTP`, `EMAIL_SMTP_HOST=smtp.resend.com`, `EMAIL_SMTP_PORT=465`, `EMAIL_SMTP_USER=resend`, `EMAIL_FROM_ADDRESS`, `EMAIL_FROM_NAME`, and the secret `EMAIL_SMTP_PASSWORD`. Without it, invitations and password resets are only written to the log.
+
+## Upgrades
+
+Change the image tag in `Dockerfile`, run `./smoke/cycle.sh`, back up (below), deploy, then `/__ops/sleep` so the next request starts the new version. The entrypoint sees the version change, takes a restore point, and migrates.
+
+- Do not go back to an older tag after a migration. Restore the database to before the upgrade instead.
+- Never change `postgresql18` in the Dockerfile. A new Postgres major version cannot read the old data; that needs a dump and restore.
+- "Upgrade history is out of order" in the log means the clock stepped back during a migration. If Twenty then reports missing tables, restore to before the upgrade and run it again.
+
+## Operations
+
+```sh
+T="Authorization: Bearer <OPS_TOKEN>"
+curl -H "$T" https://20.zaxx.dev/__ops/status            # running? open tabs? last start time?
+curl -H "$T" -X POST https://20.zaxx.dev/__ops/backup    # back up now
+curl -H "$T" -X POST https://20.zaxx.dev/__ops/sleep     # save to R2 and stop
+```
+
+## Restore
+
+Two weekly full backups and everything between them are kept, so any moment in the last one to two weeks can be restored.
+
+**The container refuses to start** if it cannot read the backup repository, or finds one with no usable backup. That is deliberate: the alternative is a new, empty CRM replacing the real one. Fix the credentials or the repository. Only if there was never any data in it, delete the `pgbackrest/` prefix and start again.
+
+**From a daily dump:** download `backups/YYYY-MM-DD.dump` and run `pg_restore -d <database>` on any Postgres 18.
+
+**To a point in time:** on a machine with Docker, start the image with `--entrypoint bash`, the same `R2_*` and `AWS_*` variables as the container, then:
+
+```sh
+. /twentyflare/env.sh && mkdir -p -m 700 $PGDATA && chown postgres $PGDATA
+su-exec postgres pgbackrest restore --type=time --target="2027-01-15 09:00:00+00" --target-action=promote
+```
+
+Start Postgres on it, check the data, and dump it with `pg_dump`.
+
+## Testing
+
+```sh
+./smoke/cycle.sh      # storage cycle against a local S3 server, about 2.5 minutes
+npm run typecheck
+```
+
+`wrangler dev` cannot run the container on stock WSL2. Run the image yourself (see `start` in `smoke/cycle.sh`; add `-p 127.0.0.1:13100:3000`, `SERVER_URL` and `AUTH_COOKIE_ALLOWED_ORIGINS` set to `http://localhost:8799`), put `DEV_UPSTREAM=http://127.0.0.1:13100` in `.dev.vars`, and use `npm run dev`.

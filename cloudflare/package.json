@@ -1,0 +1,16 @@
+{
+  "name": "twentyflare",
+  "version": "0.1.0-beta",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "wrangler types && tsc --noEmit",
+    "test": "./smoke/cycle.sh",
+    "dev": "sed '/\"routes\"/d' wrangler.jsonc > wrangler.dev.jsonc && wrangler dev -c wrangler.dev.jsonc --enable-containers=false --port 8799",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "wrangler": "^4.170.0"
+  }
+}
